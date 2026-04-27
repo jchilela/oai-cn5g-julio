@@ -1,0 +1,173 @@
+# OAI-CN5G docker-compose — Basic NRF deployment
+# Modified by: Julio Chilela
+# Changes vs upstream:
+#   - mysql: named volume mysql-data for persistent subscriber storage
+#   - All services: restart: unless-stopped
+#   - conf/basic_nrf_config.yaml: unified UPF DNN subnets (12.1.1.0/24)
+#
+# Start : docker-compose -f docker-compose-basic-nrf.yaml up -d
+# Stop  : docker-compose -f docker-compose-basic-nrf.yaml down
+# Logs  : docker logs oai-amf -f
+
+services:
+  mysql:
+    container_name: mysql
+    image: mysql:8.0
+    volumes:
+      - ./database/oai_db-basic.sql:/docker-entrypoint-initdb.d/oai_db.sql:ro
+      - mysql-data:/var/lib/mysql
+    environment:
+      - MYSQL_DATABASE=oai_db
+      - MYSQL_USER=test
+      - MYSQL_PASSWORD=test
+      - MYSQL_ROOT_PASSWORD=linux
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-uroot", "-plinux"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+    networks:
+      public_net:
+        ipv4_address: 192.168.70.131
+
+  oai-nrf:
+    container_name: oai-nrf
+    image: oaisoftwarealliance/oai-nrf:v2.0.1
+    environment:
+      - NRF_INTERFACE_NAME_FOR_SBI=eth0
+    networks:
+      public_net:
+        ipv4_address: 192.168.70.130
+    restart: unless-stopped
+
+  oai-udr:
+    container_name: oai-udr
+    image: oaisoftwarealliance/oai-udr:v2.0.1
+    environment:
+      - UDR_NAME=OAI_UDR
+      - UDR_INTERFACE_NAME_FOR_NUDR=eth0
+      - MYSQL_IPV4_ADDRESS=192.168.70.131
+      - MYSQL_USER=root
+      - MYSQL_PASS=linux
+      - MYSQL_DB=oai_db
+      - WAIT_MYSQL=120
+    depends_on:
+      - mysql
+      - oai-nrf
+    networks:
+      public_net:
+        ipv4_address: 192.168.70.136
+    restart: unless-stopped
+
+  oai-udm:
+    container_name: oai-udm
+    image: oaisoftwarealliance/oai-udm:v2.0.1
+    environment:
+      - UDM_NAME=OAI_UDM
+      - UDM_INTERFACE_NAME_FOR_NUDM=eth0
+    depends_on:
+      - oai-udr
+    networks:
+      public_net:
+        ipv4_address: 192.168.70.137
+    restart: unless-stopped
+
+  oai-ausf:
+    container_name: oai-ausf
+    image: oaisoftwarealliance/oai-ausf:v2.0.1
+    environment:
+      - AUSF_NAME=OAI_AUSF
+      - AUSF_INTERFACE_NAME_FOR_NAUSF=eth0
+    depends_on:
+      - oai-udm
+    networks:
+      public_net:
+        ipv4_address: 192.168.70.135
+    restart: unless-stopped
+
+  oai-amf:
+    container_name: oai-amf
+    image: oaisoftwarealliance/oai-amf:v2.0.1
+    environment:
+      - AMF_INTERFACE_NAME_FOR_NGAP=eth0
+      - AMF_INTERFACE_NAME_FOR_N11=eth0
+      - MCC=208
+      - MNC=95
+      - SERVED_GUAMI_MCC_0=208
+      - SERVED_GUAMI_MNC_0=95
+      - PLMN_SUPPORT_MCC=208
+      - PLMN_SUPPORT_MNC=95
+      - PLMN_SUPPORT_TAC=0xa000
+    volumes:
+      - ./conf/basic_nrf_config.yaml:/openair-amf/etc/config.yaml:ro
+    depends_on:
+      - oai-nrf
+      - oai-ausf
+    networks:
+      public_net:
+        ipv4_address: 192.168.70.138
+    restart: unless-stopped
+
+  oai-smf:
+    container_name: oai-smf
+    image: oaisoftwarealliance/oai-smf:v2.0.1
+    environment:
+      - SMF_INTERFACE_NAME_FOR_N4=eth0
+      - SMF_INTERFACE_NAME_FOR_SBI=eth0
+    volumes:
+      - ./conf/basic_nrf_config.yaml:/openair-smf/etc/config.yaml:ro
+    depends_on:
+      - oai-amf
+    networks:
+      public_net:
+        ipv4_address: 192.168.70.133
+    restart: unless-stopped
+
+  oai-upf:
+    container_name: oai-upf
+    image: oaisoftwarealliance/oai-upf:v2.0.1
+    environment:
+      - UPF_INTERFACE_NAME_FOR_N3=eth0
+      - UPF_INTERFACE_NAME_FOR_N4=eth0
+      - UPF_INTERFACE_NAME_FOR_SGI=eth0
+    volumes:
+      - ./conf/basic_nrf_config.yaml:/openair-upf/etc/config.yaml:ro
+    cap_add:
+      - NET_ADMIN
+      - SYS_ADMIN
+    cap_drop:
+      - ALL
+    privileged: true
+    depends_on:
+      - oai-smf
+    networks:
+      public_net:
+        ipv4_address: 192.168.70.134
+    restart: unless-stopped
+
+  oai-ext-dn:
+    container_name: oai-ext-dn
+    image: oaisoftwarealliance/trf-gen-cn5g:latest
+    entrypoint: /bin/bash -c \
+      "ip route add 12.1.1.0/24 via 192.168.70.134 dev eth0; ip route add 14.1.1.0/24 via 192.168.70.134 dev eth0; sleep infinity"
+    depends_on:
+      - oai-upf
+    networks:
+      public_net:
+        ipv4_address: 192.168.70.145
+    restart: unless-stopped
+
+networks:
+  public_net:
+    driver: bridge
+    name: demo-oai
+    ipam:
+      config:
+        - subnet: 192.168.70.128/26
+    driver_opts:
+      com.docker.network.bridge.name: demo-oai
+
+volumes:
+  mysql-data:
+    name: oai-mysql-data
